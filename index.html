@@ -12,6 +12,12 @@
 
     <link rel="manifest" href="./manifest.json">
 
+    <!-- Connessioni anticipate verso YouTube: il player incorporato parte prima -->
+    <link rel="preconnect" href="https://www.youtube.com">
+    <link rel="preconnect" href="https://i.ytimg.com">
+    <link rel="preconnect" href="https://www.google.com">
+    <link rel="dns-prefetch" href="https://static.doubleclick.net">
+    <link rel="dns-prefetch" href="https://googleads.g.doubleclick.net">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=YouTube+Sans:wght@700&display=swap" rel="stylesheet">
@@ -1050,6 +1056,7 @@
         let currentSelectedChannelType = 'youtube_channel';
         
         let ytPlayer = null;
+        let ytPlayerReady = false; // true quando il player YouTube corrente è pronto a ricevere comandi
         let timeTrackerInterval = null;
         let currentPlayingVideoId = null;
         let apiReady = false;
@@ -2748,11 +2755,33 @@
                 startAt = timestampsCache[videoId] || 0;
             }
 
+            stopTwitchTimeTracker();
+            twitchPlayer = null;
+
+            // RIUSO DEL PLAYER: se il player YouTube esiste già ed è pronto, carichiamo
+            // il nuovo video al suo interno invece di distruggerlo e ricrearlo.
+            // Ricreare l'iframe obbliga a riscaricare tutto il player (lento).
+            let canReuse = false;
+            try {
+                canReuse = !!(ytPlayer && ytPlayerReady &&
+                    typeof ytPlayer.loadVideoById === 'function' &&
+                    typeof ytPlayer.getIframe === 'function' &&
+                    document.getElementById('playerWrapper').contains(ytPlayer.getIframe()));
+            } catch (e) { canReuse = false; }
+
+            if (canReuse) {
+                try {
+                    const opts = { videoId: videoId, startSeconds: startAt };
+                    if (autoplay) { ytPlayer.loadVideoById(opts); }
+                    else { ytPlayer.cueVideoById(opts); }
+                    return; // la durata viene letta in onPlayerStateChange quando parte il video
+                } catch (e) { /* in caso di errore, ricrea il player qui sotto */ }
+            }
+
             if(ytPlayer) {
                 try { ytPlayer.destroy(); } catch(e){}
             }
-            stopTwitchTimeTracker();
-            twitchPlayer = null;
+            ytPlayerReady = false;
 
             document.getElementById('playerWrapper').innerHTML = `<div id="ytIframeContainer"></div>`;
 
@@ -2769,7 +2798,7 @@
                     'origin': window.location.origin
                 },
                 events: {
-                    'onReady': function() { enforceRoundedPlayerCorners(); captureYoutubeDuration(videoId); },
+                    'onReady': function() { ytPlayerReady = true; enforceRoundedPlayerCorners(); captureYoutubeDuration(videoId); },
                     'onStateChange': onPlayerStateChange
                 }
             });
@@ -2795,6 +2824,7 @@
             if (ytPlayer) {
                 try { ytPlayer.destroy(); } catch (e) { }
                 ytPlayer = null;
+                ytPlayerReady = false;
             }
             stopTimeTracker();
             stopTwitchTimeTracker();
@@ -2913,6 +2943,7 @@
 
         function onPlayerStateChange(event) {
             if (event.data == YT.PlayerState.PLAYING) {
+                if (currentPlayingVideoId && !String(currentPlayingVideoId).startsWith('tw-')) captureYoutubeDuration(currentPlayingVideoId);
                 startTimeTracker();
                 acquireWakeLock();
             } else {
