@@ -1417,9 +1417,30 @@
                 const d = await twitchGql(`query { user(login: ${JSON.stringify(String(chan.sourceId).toLowerCase())}) { profileImageURL(width: 150) } }`);
                 return d?.user?.profileImageURL || '';
             }
-            const list = await searchYoutubeChannels(chan.name);
-            const m = list.find(c => c.sourceId === chan.sourceId);
-            return m?.thumb || '';
+            const findIn = async (q) => {
+                if (!q) return '';
+                try {
+                    const list = await searchYoutubeChannels(q);
+                    return list.find(c => c.sourceId === chan.sourceId)?.thumb || '';
+                } catch (e) { return ''; }
+            };
+            // 1) cerca col nome che hai dato al canale
+            let url = await findIn(chan.name);
+            if (url) return url;
+            // 2) il nome in app può essere un'abbreviazione (es. "Pregi"): si ricava
+            //    il nome vero del canale da un suo video (oEmbed) e si cerca con quello
+            try {
+                const vids = await fetchYoutubeChannelViaWorker(chan.sourceId);
+                const vid = vids && vids[0] && vids[0].videoId;
+                if (vid) {
+                    const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=' + vid)}`);
+                    if (r.ok) {
+                        const o = await r.json();
+                        if (o.author_name && o.author_name !== chan.name) url = await findIn(o.author_name);
+                    }
+                }
+            } catch (e) { console.warn('oEmbed avatar fallito', e); }
+            return url || '';
         }
 
         function saveChannelAvatar(chan, url) {
@@ -1437,7 +1458,7 @@
             try {
                 if (!avatarResolving[key]) {
                     avatarResolving[key] = fetchRealAvatarUrl(chan).finally(() => {
-                        setTimeout(() => { delete avatarResolving[key]; }, 60000);
+                        setTimeout(() => { delete avatarResolving[key]; }, 600000);
                     });
                 }
                 const url = await avatarResolving[key];

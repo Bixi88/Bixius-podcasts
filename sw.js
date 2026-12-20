@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bixius-podcast-v6';
+const CACHE_NAME = 'bixius-podcast-v7';
 const ASSETS = [
   './',
   './index.html',
