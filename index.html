@@ -1403,9 +1403,56 @@
             }
         }
 
+        // ===== AVATAR CANALI =====
+        // unavatar.io restituisce una faccina generica (HTTP 200) quando non trova
+        // il canale, quindi NON va usato: l'immagine "sembra" caricata e finiva
+        // anche salvata su Firebase. Si usano invece gli avatar reali di
+        // Twitch (gql) e YouTube (Worker /search), salvati in serverAvatarUrl.
+        const avatarResolving = {};
+
+        function isBadAvatarUrl(u) { return !u || /unavatar\.io/i.test(u); }
+
+        async function fetchRealAvatarUrl(chan) {
+            if (chan.platform === 'twitch') {
+                const d = await twitchGql(`query { user(login: ${JSON.stringify(String(chan.sourceId).toLowerCase())}) { profileImageURL(width: 150) } }`);
+                return d?.user?.profileImageURL || '';
+            }
+            const list = await searchYoutubeChannels(chan.name);
+            const m = list.find(c => c.sourceId === chan.sourceId);
+            return m?.thumb || '';
+        }
+
+        function saveChannelAvatar(chan, url) {
+            chan.serverAvatarUrl = url;
+            try { localStorage.setItem('bixius_user_channels', JSON.stringify(channels)); } catch (e) {}
+            try { rootRef.child(`channels/${chan.id}/serverAvatarUrl`).set(url); } catch (e) {}
+        }
+
+        async function loadChannelAvatar(chan, img, forceRefresh) {
+            if (!forceRefresh && !isBadAvatarUrl(chan.serverAvatarUrl)) {
+                img.src = chan.serverAvatarUrl;
+                return;
+            }
+            const key = chan.id + '|' + chan.sourceId;
+            try {
+                if (!avatarResolving[key]) {
+                    avatarResolving[key] = fetchRealAvatarUrl(chan).finally(() => {
+                        setTimeout(() => { delete avatarResolving[key]; }, 60000);
+                    });
+                }
+                const url = await avatarResolving[key];
+                if (url) {
+                    if (url !== chan.serverAvatarUrl) saveChannelAvatar(chan, url);
+                    img.src = url;
+                }
+            } catch (e) {
+                console.warn('Avatar non risolto per', chan.name, e);
+            }
+        }
+
         function pickChannelSuggestion(platform, r) {
             const input = document.getElementById('inputId');
-            selectedSuggestion = { platform, sourceId: r.sourceId, label: r.title };
+            selectedSuggestion = { platform, sourceId: r.sourceId, label: r.title, thumb: r.thumb };
             input.value = r.title;
             const nameInput = document.getElementById('inputName');
             if (nameInput && !nameInput.value.trim()) nameInput.value = r.title;
@@ -1445,7 +1492,7 @@
         async function searchTwitchChannels(q) {
             const safe = JSON.stringify(q);
             try {
-                const d = await twitchGql(`query { searchFor(userQuery: ${safe}, platform: "web", options: { targets: [{ index: CHANNEL }] }) { channels { edges { item { ... on User { login displayName profileImageURL(width: 50) followers { totalCount } } } } } } }`);
+                const d = await twitchGql(`query { searchFor(userQuery: ${safe}, platform: "web", options: { targets: [{ index: CHANNEL }] }) { channels { edges { item { ... on User { login displayName profileImageURL(width: 150) followers { totalCount } } } } } } }`);
                 const edges = d?.searchFor?.channels?.edges || [];
                 const out = edges.map(e => e.item).filter(u => u && u.login).slice(0, 8).map(u => ({
                     sourceId: u.login, title: u.displayName || u.login,
@@ -1455,7 +1502,7 @@
                 if (out.length) return out;
             } catch (e) { console.warn('searchFor Twitch fallito, provo searchUsers', e); }
 
-            const d2 = await twitchGql(`query { searchUsers(userQuery: ${safe}, first: 8) { edges { node { login displayName profileImageURL(width: 50) } } } }`);
+            const d2 = await twitchGql(`query { searchUsers(userQuery: ${safe}, first: 8) { edges { node { login displayName profileImageURL(width: 150) } } } }`);
             return (d2?.searchUsers?.edges || []).map(e => e.node).filter(u => u && u.login).map(u => ({
                 sourceId: u.login, title: u.displayName || u.login, sub: '@' + u.login, thumb: u.profileImageURL
             }));
@@ -1592,15 +1639,8 @@
                 avatarCircle.appendChild(placeholder);
 
                 const img = document.createElement('img');
-                
-                // Logica avatar prioritario da Server, con fallback su unavatar dinamico
-                if (chan.serverAvatarUrl) {
-                    img.src = chan.serverAvatarUrl;
-                } else {
-                    img.src = isTwitch ? `https://unavatar.io/twitch/${chan.sourceId}` : `https://unavatar.io/youtube/${chan.sourceId}`;
-                }
-                
                 img.alt = chan.name;
+                img.referrerPolicy = 'no-referrer';
                 img.style.position = 'absolute';
                 img.style.top = '3px';
                 img.style.left = '3px';
@@ -1611,23 +1651,18 @@
                 img.style.opacity = '0';
                 img.style.transition = 'opacity 0.2s ease';
 
-                img.onload = function() {
-                    img.style.opacity = '1';
-                    // Se l'avatar caricato era quello di unavatar, esegue il backup dell'indirizzo nel server Firebase
-                    if (!chan.serverAvatarUrl) {
-                        chan.serverAvatarUrl = img.src;
-                        rootRef.child(`channels/${chan.id}/serverAvatarUrl`).set(img.src);
-                    }
-                };
-                
+                // Mostra l'avatar solo quando è davvero caricato; altrimenti resta la lettera iniziale
+                img.onload = function() { img.style.opacity = '1'; };
                 img.onerror = function() {
-                    if (!isTwitch) {
-                        img.src = `https://images.weserv.nl/?url=https://www.youtube.com/feeds/videos.xml?channel_id=${chan.sourceId}&default=placeholder`;
-                    } else {
-                        // Se fallisce persino il server, prova forzatamente unavatar classico come ultima spiaggia
-                        img.src = `https://unavatar.io/twitch/${chan.sourceId}`;
+                    img.style.opacity = '0';
+                    // Un solo tentativo di rigenerare l'URL (es. link scaduto)
+                    if (!img.dataset.retried) {
+                        img.dataset.retried = '1';
+                        loadChannelAvatar(chan, img, true);
                     }
                 };
+
+                loadChannelAvatar(chan, img, false);
 
                 avatarCircle.appendChild(img);
                 item.appendChild(avatarCircle);
@@ -2205,6 +2240,9 @@
             const newId = name.toLowerCase().replace(/[^a-z0-9]/g, '') + Math.floor(Math.random() * 1000);
 
             const newChannel = { id: newId, name: name, platform: platform, sourceId: sourceId };
+            if (selectedSuggestion && selectedSuggestion.platform === platform && selectedSuggestion.sourceId === sourceId && selectedSuggestion.thumb) {
+                newChannel.serverAvatarUrl = selectedSuggestion.thumb;
+            }
 
             const filterValue = document.getElementById('inputTwitchFilter').value.trim();
             if (filterValue !== '') newChannel.titleFilter = filterValue;
