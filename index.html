@@ -1057,6 +1057,7 @@
         
         let ytPlayer = null;
         let ytPlayerReady = false; // true quando il player YouTube corrente è pronto a ricevere comandi
+        let pendingResumeTarget = 0; // minutaggio da raggiungere prima di salvare di nuovo (ripristino all'avvio)
         let timeTrackerInterval = null;
         let currentPlayingVideoId = null;
         let apiReady = false;
@@ -2814,6 +2815,8 @@
                 startAt = timestampsCache[videoId] || 0;
             }
 
+            pendingResumeTarget = startAt > 5 ? startAt : 0;
+
             stopTwitchTimeTracker();
             twitchPlayer = null;
 
@@ -2857,7 +2860,14 @@
                     'origin': window.location.origin
                 },
                 events: {
-                    'onReady': function() { ytPlayerReady = true; enforceRoundedPlayerCorners(); captureYoutubeDuration(videoId); },
+                    'onReady': function() {
+                        ytPlayerReady = true;
+                        enforceRoundedPlayerCorners();
+                        captureYoutubeDuration(videoId);
+                        if (pendingResumeTarget > 5) {
+                            try { ytPlayer.seekTo(pendingResumeTarget, true); if (!autoplay) ytPlayer.pauseVideo(); } catch (e) {}
+                        }
+                    },
                     'onStateChange': onPlayerStateChange
                 }
             });
@@ -3032,6 +3042,12 @@
                         return;
                     }
 
+                    if (pendingResumeTarget > 5 && currentTime < pendingResumeTarget - 10) {
+                        // Ripristino non ancora raggiunto: non sovrascrivere il minutaggio salvato.
+                        try { ytPlayer.seekTo(pendingResumeTarget, true); } catch (e) {}
+                        return;
+                    }
+                    if (pendingResumeTarget > 5 && currentTime >= pendingResumeTarget - 10) pendingResumeTarget = 0;
                     if (currentTime > 2) {
                         timestampsCache[currentPlayingVideoId] = currentTime;
                         localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
@@ -3148,9 +3164,8 @@
                 launchTwitchVideo(vid, lastWatchedData.title, savedSeconds, 0);
                 revealInitialPlayingCard(`card-tw-${vid}`, true);
             } else {
-                if (!apiReady) return; 
                 const savedSeconds = timestampsCache[vid] || 0;
-                launchVideo(vid, lastWatchedData.title, savedSeconds, 0);
+                showResumePlaceholder(vid, lastWatchedData.title, savedSeconds);
                 revealInitialPlayingCard(`card-${vid}`, false);
             }
             initialResumeDone = true;
@@ -3205,6 +3220,29 @@
             // freddo nell'istante esatto in cui la pagina si apre risultava
             // troppo brusco e immediato.
             setTimeout(attemptReveal, 1200);
+        }
+
+
+        // All'avvio non creiamo subito il player YouTube (lento): mostriamo la
+        // copertina del video con il minutaggio salvato e creiamo il player
+        // solo al tocco, con autoplay: cosi' il punto di partenza viene
+        // rispettato e la riapertura dell'app e' immediata.
+        function showResumePlaceholder(videoId, title, savedSeconds) {
+            const mm = Math.floor(savedSeconds / 60);
+            const ss = String(savedSeconds % 60).padStart(2, '0');
+            const timeLabel = savedSeconds > 5 ? `Riprendi da ${mm}:${ss}` : 'Riproduci';
+            const wrapper = document.getElementById('playerWrapper');
+            wrapper.innerHTML = `
+                <div id="resumePlaceholder" style="position:relative;width:100%;height:100%;cursor:pointer;background:#000;">
+                    <img src="https://i.ytimg.com/vi/${videoId}/hqdefault.jpg" alt="" style="width:100%;height:100%;object-fit:cover;opacity:.85;">
+                    <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;">
+                        <i class="material-icons-round" style="font-size:64px;color:#fff;text-shadow:0 2px 12px rgba(0,0,0,.7);">play_circle_filled</i>
+                        <span style="color:#fff;font-weight:600;text-shadow:0 1px 8px rgba(0,0,0,.8);">${timeLabel}</span>
+                    </div>
+                </div>`;
+            document.getElementById('resumePlaceholder').addEventListener('click', function () {
+                launchVideo(videoId, title, savedSeconds, 1);
+            });
         }
 
         function showEmptyPlayerPlaceholder() {
