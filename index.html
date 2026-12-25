@@ -1057,7 +1057,6 @@
         
         let ytPlayer = null;
         let ytPlayerReady = false; // true quando il player YouTube corrente è pronto a ricevere comandi
-        let pendingResumeTarget = 0; // minutaggio da raggiungere prima di salvare di nuovo (ripristino all'avvio)
         let timeTrackerInterval = null;
         let currentPlayingVideoId = null;
         let apiReady = false;
@@ -2794,6 +2793,31 @@
             }
         }
 
+        // Ripresa del minutaggio: finché il player non è davvero arrivato al punto
+        // salvato, non si salva nulla (altrimenti lo 0:00 sovrascrive il minutaggio).
+        let pendingResume = null; // { id, target, tries }
+        let resumeInterval = null;
+
+        function stopResumeCheck() {
+            if (resumeInterval) { clearInterval(resumeInterval); resumeInterval = null; }
+        }
+
+        function applyPendingResume() {
+            if (!pendingResume || pendingResume.id !== currentPlayingVideoId) return;
+            try {
+                if (ytPlayer.getPlayerState() !== YT.PlayerState.PLAYING) return;
+                const data = ytPlayer.getVideoData ? ytPlayer.getVideoData() : null;
+                if (data && data.video_id && data.video_id !== pendingResume.id) return;
+                if (ytPlayer.getCurrentTime() >= pendingResume.target - 5) {
+                    pendingResume = null;
+                    stopResumeCheck();
+                } else if (pendingResume.tries++ < 20) {
+                    ytPlayer.seekTo(pendingResume.target, true);
+                }
+                // dopo 20 tentativi il salvataggio resta sospeso: il minutaggio vecchio è al sicuro
+            } catch (e) {}
+        }
+
         function launchVideo(videoId, title, savedStartSeconds = 0, autoplay = 1) {
             if(!apiReady) return;
             currentPlayingVideoId = videoId;
@@ -2815,7 +2839,8 @@
                 startAt = timestampsCache[videoId] || 0;
             }
 
-            pendingResumeTarget = startAt > 5 ? startAt : 0;
+            stopResumeCheck();
+            pendingResume = startAt > 2 ? { id: videoId, target: startAt, tries: 0 } : null;
 
             stopTwitchTimeTracker();
             twitchPlayer = null;
@@ -2853,21 +2878,13 @@
                 videoId: videoId,
                 playerVars: {
                     'autoplay': autoplay,
-                    'start': startAt,
                     'modestbranding': 1,
                     'rel': 0,
                     'playsinline': 1,
                     'origin': window.location.origin
                 },
                 events: {
-                    'onReady': function() {
-                        ytPlayerReady = true;
-                        enforceRoundedPlayerCorners();
-                        captureYoutubeDuration(videoId);
-                        if (pendingResumeTarget > 5) {
-                            try { ytPlayer.seekTo(pendingResumeTarget, true); if (!autoplay) ytPlayer.pauseVideo(); } catch (e) {}
-                        }
-                    },
+                    'onReady': function() { ytPlayerReady = true; enforceRoundedPlayerCorners(); captureYoutubeDuration(videoId); },
                     'onStateChange': onPlayerStateChange
                 }
             });
@@ -3012,6 +3029,11 @@
 
         function onPlayerStateChange(event) {
             if (event.data == YT.PlayerState.PLAYING) {
+                stopResumeCheck();
+                if (pendingResume) {
+                    applyPendingResume();
+                    resumeInterval = setInterval(applyPendingResume, 500);
+                }
                 if (currentPlayingVideoId && !String(currentPlayingVideoId).startsWith('tw-')) captureYoutubeDuration(currentPlayingVideoId);
                 startTimeTracker();
                 acquireWakeLock();
@@ -3032,6 +3054,7 @@
         }
 
         function saveCurrentTimestamp() {
+            if (pendingResume && pendingResume.id === currentPlayingVideoId) return;
             if (ytPlayer && typeof ytPlayer.getCurrentTime === 'function' && currentPlayingVideoId) {
                 try {
                     const currentTime = Math.floor(ytPlayer.getCurrentTime());
@@ -3042,12 +3065,6 @@
                         return;
                     }
 
-                    if (pendingResumeTarget > 5 && currentTime < pendingResumeTarget - 10) {
-                        // Ripristino non ancora raggiunto: non sovrascrivere il minutaggio salvato.
-                        try { ytPlayer.seekTo(pendingResumeTarget, true); } catch (e) {}
-                        return;
-                    }
-                    if (pendingResumeTarget > 5 && currentTime >= pendingResumeTarget - 10) pendingResumeTarget = 0;
                     if (currentTime > 2) {
                         timestampsCache[currentPlayingVideoId] = currentTime;
                         localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
@@ -3164,8 +3181,9 @@
                 launchTwitchVideo(vid, lastWatchedData.title, savedSeconds, 0);
                 revealInitialPlayingCard(`card-tw-${vid}`, true);
             } else {
+                if (!apiReady) return; 
                 const savedSeconds = timestampsCache[vid] || 0;
-                showResumePlaceholder(vid, lastWatchedData.title, savedSeconds);
+                launchVideo(vid, lastWatchedData.title, savedSeconds, 0);
                 revealInitialPlayingCard(`card-${vid}`, false);
             }
             initialResumeDone = true;
@@ -3220,29 +3238,6 @@
             // freddo nell'istante esatto in cui la pagina si apre risultava
             // troppo brusco e immediato.
             setTimeout(attemptReveal, 1200);
-        }
-
-
-        // All'avvio non creiamo subito il player YouTube (lento): mostriamo la
-        // copertina del video con il minutaggio salvato e creiamo il player
-        // solo al tocco, con autoplay: cosi' il punto di partenza viene
-        // rispettato e la riapertura dell'app e' immediata.
-        function showResumePlaceholder(videoId, title, savedSeconds) {
-            const mm = Math.floor(savedSeconds / 60);
-            const ss = String(savedSeconds % 60).padStart(2, '0');
-            const timeLabel = savedSeconds > 5 ? `Riprendi da ${mm}:${ss}` : 'Riproduci';
-            const wrapper = document.getElementById('playerWrapper');
-            wrapper.innerHTML = `
-                <div id="resumePlaceholder" style="position:relative;width:100%;height:100%;cursor:pointer;background:#000;">
-                    <img src="https://i.ytimg.com/vi/${videoId}/hqdefault.jpg" alt="" style="width:100%;height:100%;object-fit:cover;opacity:.85;">
-                    <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;">
-                        <i class="material-icons-round" style="font-size:64px;color:#fff;text-shadow:0 2px 12px rgba(0,0,0,.7);">play_circle_filled</i>
-                        <span style="color:#fff;font-weight:600;text-shadow:0 1px 8px rgba(0,0,0,.8);">${timeLabel}</span>
-                    </div>
-                </div>`;
-            document.getElementById('resumePlaceholder').addEventListener('click', function () {
-                launchVideo(videoId, title, savedSeconds, 1);
-            });
         }
 
         function showEmptyPlayerPlaceholder() {
