@@ -894,7 +894,9 @@
             margin-bottom: 20px;
             line-height: 1.4;
         }
-    </style>
+                body.syncing { pointer-events: none; }
+            .material-icons-round { width: 1em; overflow: hidden; white-space: nowrap; flex-shrink: 0; }
+        </style>
 </head>
 <body>
 
@@ -1048,6 +1050,12 @@
         let lastWatchedData = null;
         let lastActiveChannelId = null;
         let firebaseReady = false;
+        let firmaLocale = '';
+        function firma(id) {
+            return JSON.stringify([id, channels, timestampsCache, videoDurationsCache, completedVideos],
+                (k, v) => v && typeof v === 'object' && !Array.isArray(v)
+                    ? Object.fromEntries(Object.entries(v).sort()) : v);
+        }
 
         let currentView = 'home';
         let displayedVideoUrls = new Set();
@@ -1208,6 +1216,8 @@
                 channels.sort((a,b) => order.indexOf(a.id) - order.indexOf(b.id));
             }
             
+            const avatars = serverData.avatars || {};
+            channels.forEach(c => { if (avatars[c.id]) c.serverAvatarUrl = avatars[c.id]; });
             timestampsCache = serverData.history || {};
             videoDurationsCache = serverData.durations || {};
             completedVideos = serverData.completed ? Object.values(serverData.completed) : [];
@@ -1240,16 +1250,18 @@
                 if (lastWatchedData) localStorage.setItem('bixius_last_video_data', JSON.stringify(lastWatchedData));
             } catch(e){}
 
-            // Rendering grafico iniziale dei canali
-            renderAppChannels();
-            
-            // Riapre il canale del video ripristinato (o, in mancanza, l'ultimo
-            // canale semplicemente sfogliato)
-            if (initialTargetChannelId && channels.some(c => c.id === initialTargetChannelId)) {
-                selectChannel(initialTargetChannelId);
+            if (!lastWatchedData) { try { localStorage.removeItem('bixius_last_video_data'); } catch(e){} }
+            if (firma(initialTargetChannelId) !== firmaLocale) {
+                renderAppChannels();
+                if (initialTargetChannelId && channels.some(c => c.id === initialTargetChannelId)) {
+                    selectChannel(initialTargetChannelId);
+                } else {
+                    document.getElementById('videoList').innerHTML = `<p style="padding: 24px 4px; color: var(--text-secondary); text-align: center; font-size: 14px;">Nessun canale selezionato. Scegli un canale in alto.</p>`;
+                }
             } else {
-                document.getElementById('videoList').innerHTML = `<p style="padding: 24px 4px; color: var(--text-secondary); text-align: center; font-size: 14px;">Nessun canale selezionato. Scegli un canale in alto.</p>`;
+                lastActiveChannelId = initialTargetChannelId;
             }
+            document.body.classList.remove('syncing');
             scheduleBackgroundPrefetch();
 
             firebaseReady = true;
@@ -1265,7 +1277,8 @@
                 completedVideos = JSON.parse(localStorage.getItem('bixius_video_completati')) || [];
                 lastWatchedData = JSON.parse(localStorage.getItem('bixius_last_video_data')) || null;
             } catch(e){}
-            renderAppChannels();
+            if (!firmaLocale) renderAppChannels();
+            document.body.classList.remove('syncing');
             scheduleBackgroundPrefetch();
             firebaseReady = true;
             checkInitialDataReady();
@@ -2488,7 +2501,7 @@
             return items;
         }
 
-        async function selectChannel(id) {
+        async function selectChannel(id, soloLocale) {
             document.querySelectorAll('.channel-item').forEach(el => el.classList.remove('active'));
             const currentTab = document.getElementById(`app-chan-${id}`);
             if(currentTab) currentTab.classList.add('active');
@@ -2500,7 +2513,8 @@
             lastActiveChannelId = id;
             
             // Salvataggio sul server cloud dell'ultimo canale visitato
-            rootRef.child('config/lastActiveChannelId').set(id);
+            if (!soloLocale) rootRef.child('config/lastActiveChannelId').set(id);
+            try { localStorage.setItem('bixius_last_channel', id); } catch(e){}
 
             document.getElementById('currentChannelTitle').innerText = `Contenuti di ${channel.name}`;
             document.getElementById('contentHeaderRow').style.display = 'flex';
@@ -3418,6 +3432,29 @@
             saveCurrentTimestamp();
             saveTwitchTimestamp();
         });
+
+        document.body.classList.add('syncing');
+        try {
+            const leggi = (k, d) => JSON.parse(localStorage.getItem(k)) || d;
+            const locali = leggi('bixius_user_channels', []).filter(c => c && c.id && c.name);
+            if (locali.length && !firebaseReady) {
+                channels = locali;
+                timestampsCache = leggi('bixius_video_timestamps', {});
+                videoDurationsCache = leggi('bixius_video_durations', {});
+                completedVideos = leggi('bixius_video_completati', []);
+                lastWatchedData = leggi('bixius_last_video_data', null);
+                if (lastWatchedData?.videoId) currentPlayingVideoId =
+                    (lastWatchedData.platform === 'twitch' ? 'tw-' : '') + lastWatchedData.videoId;
+                const id = lastWatchedData?.channelId || localStorage.getItem('bixius_last_channel');
+                renderAppChannels();
+                firmaLocale = firma(id);
+                if (channels.some(c => c.id === id)) {
+                    document.getElementById(`app-chan-${id}`)?.classList.add('active');
+                    if (typeof scrollActiveChannelIntoView === 'function') scrollActiveChannelIntoView(false);
+                    selectChannel(id, true);
+                }
+            }
+        } catch (e) { console.warn('Disegno locale fallito', e); }
     </script>
 </body>
 </html>
