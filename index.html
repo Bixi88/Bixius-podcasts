@@ -3465,7 +3465,16 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             }
         } catch (e) { console.warn('Disegno locale fallito', e); }
     </script>
-<div id="loginOverlay" style="position:fixed;inset:0;background:#0f0f0f;color:#fff;display:none;align-items:center;justify-content:center;z-index:9999;flex-direction:column;gap:16px;padding:24px;text-align:center"><h1>Bixius Podcasts</h1><p>Accedi una volta per ritrovare i tuoi canali, minuti e settaggi.</p><button id="btnGoogleLogin" style="padding:14px 22px;border-radius:999px;border:0;font-weight:700">Accedi con Google</button></div>
+<div id="loginOverlay" style="position:fixed;inset:0;background:radial-gradient(circle at 50% 0,#4a0d16 0,#160507 34%,#050505 68%);color:#fff;display:flex;align-items:center;justify-content:center;z-index:9999;padding:22px;font-family:Inter,system-ui,sans-serif">
+<div style="width:min(430px,100%);text-align:center">
+<div style="width:118px;height:118px;margin:0 auto 28px;background:linear-gradient(145deg,#ff2340,#e60023);border-radius:30px;display:flex;align-items:center;justify-content:center;box-shadow:0 18px 45px rgba(230,0,35,.28)"><svg width="72" height="72" viewBox="0 0 72 72" fill="none"><path d="M24 18v36l34-18-34-18Z" fill="#fff"/><path d="M17 28v16M24 24v24" stroke="#fff" stroke-width="4" stroke-linecap="round"/></svg></div>
+<h1 style="margin:0;font-size:42px;letter-spacing:-1px">Bixius Podcasts</h1>
+<p style="margin:12px 0 54px;color:#9a9a9a;font-size:18px">Il tuo mondo di Podcasts</p>
+<div style="background:rgba(24,24,28,.92);border:1px solid #2b2b31;border-radius:26px;padding:34px 28px 30px;box-shadow:0 24px 70px rgba(0,0,0,.45)">
+<h2 style="margin:0 0 14px;font-size:30px">Bentornato</h2>
+<p style="margin:0 0 30px;color:#aaa;line-height:1.45;font-size:17px">Accedi per sincronizzare canali, progressi e impostazioni.</p>
+<button id="btnGoogleLogin" style="width:100%;padding:17px 22px;border-radius:999px;border:0;background:#fff;color:#111;font-weight:700;font-size:17px;display:flex;align-items:center;justify-content:center;gap:12px"><span style="font-weight:900;background:linear-gradient(90deg,#4285f4,#ea4335,#fbbc05,#34a853);-webkit-background-clip:text;color:transparent;font-size:22px">G</span>Accedi con Google</button>
+</div></div></div>
 <script>
 auth.onAuthStateChanged(async user => {
   const ov=document.getElementById('loginOverlay');
@@ -3484,7 +3493,7 @@ auth.onAuthStateChanged(async user => {
   rootRef=mine;
   if(!sessionStorage.getItem('bixius_auth_reload')){sessionStorage.setItem('bixius_auth_reload','1');location.reload();}
 });
-document.addEventListener('click',e=>{if(e.target.id==='btnGoogleLogin')auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());});
+document.addEventListener('click',e=>{if(e.target.id==='btnGoogleLogin')auth.signInWithRedirect(new firebase.auth.GoogleAuthProvider());});
 </script>
 </body>
 </html>
