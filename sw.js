@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bixius-podcast-v9';
+const CACHE_NAME = 'bixius-podcast-v10';
 const ASSETS = [
   './',
   './index.html',
@@ -41,8 +41,10 @@ self.addEventListener('fetch', (e) => {
   if (isNavigation) {
     e.respondWith(
       fetch(e.request).then((response) => {
-        const responseClone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(e.request, responseClone));
+        if (response.ok) {
+          const responseClone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(e.request, responseClone));
+        }
         return response;
       }).catch(() => caches.match(e.request))
     );

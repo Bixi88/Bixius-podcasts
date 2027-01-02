@@ -1039,7 +1039,20 @@
         // Inizializzazione Firebase Compat
         firebase.initializeApp(firebaseConfig);
         const db = firebase.database();
-        let rootRef = db.ref('bixiusPodcasts');
+        let rootRef = null;      // impostato SOLO dopo il login: users/<uid>/bixiusPodcasts
+        let uidAttivo = null;
+        // Cache del telefono separata per utente. Senza login non legge e non scrive nulla.
+        const prefisso = () => `bx:${uidAttivo}:`;
+        const LS = {
+            getItem: k => uidAttivo ? window.localStorage.getItem(prefisso() + k) : null,
+            setItem: (k, v) => { if (uidAttivo) window.localStorage.setItem(prefisso() + k, v); },
+            removeItem: k => { if (uidAttivo) window.localStorage.removeItem(prefisso() + k); },
+            clear: () => {
+                if (!uidAttivo) return;
+                Object.keys(window.localStorage).filter(k => k.startsWith(prefisso()))
+                    .forEach(k => window.localStorage.removeItem(k));
+            }
+        };
         const auth = firebase.auth();
 
         // ---------------------------------------------------------------
@@ -1089,10 +1102,6 @@
         let channelContentCache = {}; // { [channelId]: { platform, rawItems, fetchedAt } }
         const CHANNEL_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minuti
         let backgroundPrefetchScheduled = false;
-        try {
-            channelContentCache = JSON.parse(localStorage.getItem('bixius_channel_content_cache')) || {};
-        } catch (e) { channelContentCache = {}; }
-
         const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
         const TWITCH_VOD_QUERY_HASH = '67004f7881e65c297936f32c75246470629557a393788fb5a69d6d9a25a8fd5f';
 
@@ -1101,7 +1110,7 @@
         // ---------------------------------------------------------------
         function saveChannelContentCacheToStorage() {
             try {
-                localStorage.setItem('bixius_channel_content_cache', JSON.stringify(channelContentCache));
+                LS.setItem('bixius_channel_content_cache', JSON.stringify(channelContentCache));
             } catch (e) {}
         }
 
@@ -1207,6 +1216,7 @@
         }
 
         // Caricamento asincrono centralizzato all'avvio
+        function caricaDati() {
         Promise.race([rootRef.once('value'), new Promise((_, no) => setTimeout(() => no(new Error('Firebase non risponde')), 6000))]).then((snapshot) => {
             const serverData = snapshot.val() || {};
             
@@ -1248,14 +1258,14 @@
 
             // Allineamento specchio locale di backup rapido
             try {
-                localStorage.setItem('bixius_user_channels', JSON.stringify(channels));
-                localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
-                localStorage.setItem('bixius_video_durations', JSON.stringify(videoDurationsCache));
-                localStorage.setItem('bixius_video_completati', JSON.stringify(completedVideos));
-                if (lastWatchedData) localStorage.setItem('bixius_last_video_data', JSON.stringify(lastWatchedData));
+                LS.setItem('bixius_user_channels', JSON.stringify(channels));
+                LS.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
+                LS.setItem('bixius_video_durations', JSON.stringify(videoDurationsCache));
+                LS.setItem('bixius_video_completati', JSON.stringify(completedVideos));
+                if (lastWatchedData) LS.setItem('bixius_last_video_data', JSON.stringify(lastWatchedData));
             } catch(e){}
 
-            if (!lastWatchedData) { try { localStorage.removeItem('bixius_last_video_data'); } catch(e){} }
+            if (!lastWatchedData) { try { LS.removeItem('bixius_last_video_data'); } catch(e){} }
             if (firma(initialTargetChannelId) !== firmaLocale) {
                 renderAppChannels();
                 if (initialTargetChannelId && channels.some(c => c.id === initialTargetChannelId)) {
@@ -1275,12 +1285,12 @@
             console.error("Errore caricamento Firebase, provo fallback locale:", err);
             // Fallback locale immediato se manca rete
             try {
-                channels = JSON.parse(localStorage.getItem('bixius_user_channels')) || [];
+                channels = JSON.parse(LS.getItem('bixius_user_channels')) || [];
                 channels = channels.filter(c => c && typeof c === 'object' && c.id && c.name);
-                timestampsCache = JSON.parse(localStorage.getItem('bixius_video_timestamps')) || {};
-                videoDurationsCache = JSON.parse(localStorage.getItem('bixius_video_durations')) || {};
-                completedVideos = JSON.parse(localStorage.getItem('bixius_video_completati')) || [];
-                lastWatchedData = JSON.parse(localStorage.getItem('bixius_last_video_data')) || null;
+                timestampsCache = JSON.parse(LS.getItem('bixius_video_timestamps')) || {};
+                videoDurationsCache = JSON.parse(LS.getItem('bixius_video_durations')) || {};
+                completedVideos = JSON.parse(LS.getItem('bixius_video_completati')) || [];
+                lastWatchedData = JSON.parse(LS.getItem('bixius_last_video_data')) || null;
             } catch(e){}
             if (!firmaLocale) renderAppChannels();
             document.body.classList.remove('syncing');
@@ -1288,6 +1298,7 @@
             firebaseReady = true;
             checkInitialDataReady();
         });
+        }
 
         function checkInitialDataReady() {
             if (initialResumeDone) return;
@@ -1463,7 +1474,7 @@
 
         function saveChannelAvatar(chan, url) {
             chan.serverAvatarUrl = url;
-            try { localStorage.setItem('bixius_user_channels', JSON.stringify(channels)); } catch (e) {}
+            try { LS.setItem('bixius_user_channels', JSON.stringify(channels)); } catch (e) {}
             try { rootRef.child(`channels/${chan.id}/serverAvatarUrl`).set(url); } catch (e) {}
         }
 
@@ -2181,7 +2192,7 @@
                     channels.sort((a, b) => newOrderIds.indexOf(a.id) - newOrderIds.indexOf(b.id));
                     
                     try {
-                        localStorage.setItem('bixius_user_channels', JSON.stringify(channels));
+                        LS.setItem('bixius_user_channels', JSON.stringify(channels));
                     } catch(e){}
                     
                     saveChannelsToServer();
@@ -2250,7 +2261,7 @@
                 }
 
                 try {
-                    localStorage.setItem('bixius_user_channels', JSON.stringify(channels));
+                    LS.setItem('bixius_user_channels', JSON.stringify(channels));
                 } catch(e){}
                 
                 saveChannelsToServer();
@@ -2288,7 +2299,7 @@
 
             channels.push(newChannel);
             try {
-                localStorage.setItem('bixius_user_channels', JSON.stringify(channels));
+                LS.setItem('bixius_user_channels', JSON.stringify(channels));
             } catch(e){}
             
             saveChannelsToServer();
@@ -2519,7 +2530,7 @@
             
             // Salvataggio sul server cloud dell'ultimo canale visitato
             if (!soloLocale) rootRef.child('config/lastActiveChannelId').set(id);
-            try { localStorage.setItem('bixius_last_channel', id); } catch(e){}
+            try { LS.setItem('bixius_last_channel', id); } catch(e){}
 
             document.getElementById('currentChannelTitle').innerText = `Contenuti di ${channel.name}`;
             document.getElementById('contentHeaderRow').style.display = 'flex';
@@ -2668,7 +2679,7 @@
             chan.titleFilterActive = document.getElementById('filterToggleInput').checked;
 
             try {
-                localStorage.setItem('bixius_user_channels', JSON.stringify(channels));
+                LS.setItem('bixius_user_channels', JSON.stringify(channels));
             } catch (e) {}
 
             saveChannelsToServer();
@@ -2806,7 +2817,7 @@
             if (dur > 0 && videoDurationsCache[videoId] !== dur) {
                 videoDurationsCache[videoId] = dur;
                 try {
-                    localStorage.setItem('bixius_video_durations', JSON.stringify(videoDurationsCache));
+                    LS.setItem('bixius_video_durations', JSON.stringify(videoDurationsCache));
                 } catch (e) {}
                 rootRef.child('durations').update({ [videoId]: dur });
             }
@@ -2846,7 +2857,7 @@
             lastWatchedData = watchData;
             
             try {
-                localStorage.setItem('bixius_last_video_data', JSON.stringify(watchData));
+                LS.setItem('bixius_last_video_data', JSON.stringify(watchData));
             } catch(e){}
             rootRef.child('lastWatched').set(watchData);
 
@@ -2920,7 +2931,7 @@
             lastWatchedData = watchData;
             
             try {
-                localStorage.setItem('bixius_last_video_data', JSON.stringify(watchData));
+                LS.setItem('bixius_last_video_data', JSON.stringify(watchData));
             } catch(e){}
             rootRef.child('lastWatched').set(watchData);
 
@@ -3063,10 +3074,10 @@
             }
         }
 
-        function leggiPending(){try{return JSON.parse(localStorage.getItem(CHIAVE_PENDING))||{}}catch(e){return{}}}
-function salvaPending(p){try{localStorage.setItem(CHIAVE_PENDING,JSON.stringify(p))}catch(e){}}
+        function leggiPending(){try{return JSON.parse(LS.getItem(CHIAVE_PENDING))||{}}catch(e){return{}}}
+function salvaPending(p){try{LS.setItem(CHIAVE_PENDING,JSON.stringify(p))}catch(e){}}
 function togliPending(id){const p=leggiPending();delete p[id];salvaPending(p)}
-function scriviPosizione(id,tt){try{localStorage.setItem('bixius_video_timestamps',JSON.stringify(timestampsCache))}catch(e){} const p=leggiPending();p[id]=tt;salvaPending(p);rootRef.child(`history/${id}`).set(tt).then(()=>{if(leggiPending()[id]===tt)togliPending(id);updateSyncTimeLabel();}).catch(e=>console.warn('Invio posizione fallito',e));}
+function scriviPosizione(id,tt){if(!rootRef)return;try{LS.setItem('bixius_video_timestamps',JSON.stringify(timestampsCache))}catch(e){} const p=leggiPending();p[id]=tt;salvaPending(p);rootRef.child(`history/${id}`).set(tt).then(()=>{if(leggiPending()[id]===tt)togliPending(id);updateSyncTimeLabel();}).catch(e=>console.warn('Invio posizione fallito',e));}
 function svuotaRam(id){const tt=id&&timestampsCache[id];if(tt>2)scriviPosizione(id,tt);}
 function startTimeTracker() {
             stopTimeTracker();
@@ -3104,12 +3115,12 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
         function markVideoCompleted(id) {
             if (!id) return;
             delete timestampsCache[id];
-            localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
+            LS.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
             rootRef.child(`history/${id}`).remove();
 
             if (!completedVideos.includes(id)) {
                 completedVideos.push(id);
-                localStorage.setItem('bixius_video_completati', JSON.stringify(completedVideos));
+                LS.setItem('bixius_video_completati', JSON.stringify(completedVideos));
                 rootRef.child('completed').set(completedVideos);
             }
             updateCardCompletedUI(id, true);
@@ -3120,7 +3131,7 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             if (!id) return;
             completedVideos = completedVideos.filter(v => v !== id);
             try {
-                localStorage.setItem('bixius_video_completati', JSON.stringify(completedVideos));
+                LS.setItem('bixius_video_completati', JSON.stringify(completedVideos));
             } catch(e){}
             rootRef.child('completed').set(completedVideos);
             updateCardCompletedUI(id, false);
@@ -3168,7 +3179,7 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
                         const target = Math.max(0, duration - REWIND_SECONDS);
                         ytPlayer.seekTo(target, true);
                         timestampsCache[id] = target;
-                        localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
+                        LS.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
                         rootRef.child(`history/${id}`).set(target);
                     }
                 } else if (id === currentPlayingVideoId && twitchPlayer && typeof twitchPlayer.getDuration === 'function') {
@@ -3178,7 +3189,7 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
                         const target = Math.max(0, duration - REWIND_SECONDS);
                         twitchPlayer.seek(target);
                         timestampsCache[id] = target;
-                        localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
+                        LS.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
                         rootRef.child(`history/${id}`).set(target);
                     }
                 }
@@ -3293,7 +3304,7 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             if (pendingActionTargetId) {
                 channels = channels.filter(c => c.id !== pendingActionTargetId);
                 try {
-                    localStorage.setItem('bixius_user_channels', JSON.stringify(channels));
+                    LS.setItem('bixius_user_channels', JSON.stringify(channels));
                 } catch(e){}
                 if (channelContentCache[pendingActionTargetId]) {
                     delete channelContentCache[pendingActionTargetId];
@@ -3337,10 +3348,10 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             lastWatchedData = null;
             
             try {
-                localStorage.removeItem('bixius_video_timestamps');
-                localStorage.removeItem('bixius_video_durations');
-                localStorage.removeItem('bixius_video_completati');
-                localStorage.removeItem('bixius_last_video_data');
+                LS.removeItem('bixius_video_timestamps');
+                LS.removeItem('bixius_video_durations');
+                LS.removeItem('bixius_video_completati');
+                LS.removeItem('bixius_last_video_data');
             } catch(e){}
 
             rootRef.child('history').remove();
@@ -3362,10 +3373,10 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             channelContentCache = {};
 
             try {
-                localStorage.clear();
+                LS.clear();
             } catch(e){}
 
-            rootRef.remove(); // Svuota l'intero nodo del database dei podcast
+            rootRef.set({ _migrato: true }); // Svuota solo i dati di questo utente
             
             renderAppChannels();
             renderManageChannelsList();
@@ -3442,9 +3453,10 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             saveTwitchTimestamp();
         });
 
+        function disegnaLocale() {
         document.body.classList.add('syncing');
         try {
-            const leggi = (k, d) => JSON.parse(localStorage.getItem(k)) || d;
+            const leggi = (k, d) => JSON.parse(LS.getItem(k)) || d;
             const locali = leggi('bixius_user_channels', []).filter(c => c && c.id && c.name);
             if (locali.length && !firebaseReady) {
                 channels = locali;
@@ -3454,7 +3466,7 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
                 lastWatchedData = leggi('bixius_last_video_data', null);
                 if (lastWatchedData?.videoId) currentPlayingVideoId =
                     (lastWatchedData.platform === 'twitch' ? 'tw-' : '') + lastWatchedData.videoId;
-                const id = lastWatchedData?.channelId || localStorage.getItem('bixius_last_channel');
+                const id = lastWatchedData?.channelId || LS.getItem('bixius_last_channel');
                 renderAppChannels();
                 firmaLocale = firma(id);
                 if (channels.some(c => c.id === id)) {
@@ -3464,36 +3476,109 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
                 }
             }
         } catch (e) { console.warn('Disegno locale fallito', e); }
+        }
     </script>
-<div id="loginOverlay" style="position:fixed;inset:0;background:radial-gradient(circle at 50% 0,#4a0d16 0,#160507 34%,#050505 68%);color:#fff;display:flex;align-items:center;justify-content:center;z-index:9999;padding:22px;overflow:hidden;font-family:Inter,system-ui,sans-serif">
-<div style="width:min(430px,100%);text-align:center">
-<div style="width:118px;height:118px;margin:0 auto 28px;background:linear-gradient(145deg,#ff2340,#e60023);border-radius:30px;display:flex;align-items:center;justify-content:center;box-shadow:0 18px 45px rgba(230,0,35,.28)"><svg width="76" height="54" viewBox="0 0 76 54"><rect width="76" height="54" rx="14" fill="#ff0033"/><path d="M31 16l20 11-20 11z" fill="#fff"/></svg></div>
-<h1 style="margin:0;font-size:42px;letter-spacing:-1px">Bixius Podcasts</h1>
-<p style="margin:12px 0 54px;color:#9a9a9a;font-size:18px">Il tuo mondo di Podcasts</p>
-<div style="background:rgba(24,24,28,.92);border:1px solid #2b2b31;border-radius:26px;padding:34px 28px 30px;box-shadow:0 24px 70px rgba(0,0,0,.45)">
-<h2 style="margin:0 0 14px;font-size:30px">Bentornato</h2>
-<p style="margin:0 0 30px;color:#aaa;line-height:1.45;font-size:17px">Accedi per sincronizzare canali, progressi e impostazioni.</p>
-<button id="btnGoogleLogin" style="width:100%;padding:17px 22px;border-radius:999px;border:0;background:#fff;color:#111;font-weight:700;font-size:17px;display:flex;align-items:center;justify-content:center;gap:12px"><svg width="22" height="22" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>Accedi con Google</button>
+<style>
+html.in-login, html.in-login body { overflow:hidden; height:100%; }
+#loginOverlay { position:fixed; inset:0; z-index:9999; display:flex; padding:22px; overflow-y:auto; scrollbar-width:none; color:#fff; font-family:Inter,system-ui,sans-serif; background:radial-gradient(circle at 50% 0,#4a0d16 0,#160507 34%,#050505 68%); }
+#loginOverlay::-webkit-scrollbar { display:none; }
+.login-box { width:min(430px,100%); margin:auto; text-align:center; }
+.login-logo { width:118px; height:118px; margin:0 auto 28px; background:#fff; border-radius:30px; display:flex; align-items:center; justify-content:center; }
+.login-box h1 { margin:0; font-size:clamp(30px,10vw,42px); letter-spacing:-1px; }
+.login-sub { margin:12px 0 44px; color:#9a9a9a; font-size:18px; }
+.login-card { background:rgba(24,24,28,.92); border:1px solid #2b2b31; border-radius:26px; padding:34px 28px 30px; }
+.login-card h2 { margin:0 0 14px; font-size:30px; }
+.login-card p { margin:0 0 30px; color:#aaa; line-height:1.45; font-size:17px; }
+#btnGoogleLogin { width:100%; padding:17px 22px; border-radius:999px; border:0; background:#fff; color:#1f1f1f; font-weight:600; font-size:17px; display:flex; align-items:center; justify-content:center; gap:12px; cursor:pointer; }
+#loginErrore { margin:14px 0 0; color:#ff8a80; font-size:14px; }
+@media (max-height:720px) {
+ .login-logo { width:84px; height:84px; margin-bottom:14px; border-radius:22px; }
+ .login-logo svg { width:60px; height:42px; }
+ .login-sub { margin:6px 0 20px; }
+ .login-card { padding:20px; }
+ .login-card p { margin-bottom:18px; }
+}
+</style>
+<div id="loginOverlay"><div class="login-box">
+<div class="login-logo"><svg width="82" height="57.4" viewBox="0 0 28.57 20" role="img" aria-label="YouTube"><path fill="#FF0000" d="M27.9727 3.12324C27.6435 1.89323 26.6768 0.926623 25.4468 0.597366C23.2197 0 14.285 0 14.285 0C14.285 0 5.35042 0 3.12323 0.597366C1.89323 0.926623 0.926623 1.89323 0.597366 3.12324C0 5.35042 0 10 0 10C0 10 0 14.6496 0.597366 16.8768C0.926623 18.1068 1.89323 19.0734 3.12323 19.4026C5.35042 20 14.285 20 14.285 20C14.285 20 23.2197 20 25.4468 19.4026C26.6768 19.0734 27.6435 18.1068 27.9727 16.8768C28.5701 14.6496 28.5701 10 28.5701 10C28.5701 10 28.5677 5.35042 27.9727 3.12324Z"/><path fill="#fff" d="M11.4253 14.2854L18.8477 10.0004L11.4253 5.71533V14.2854Z"/></svg></div>
+<h1>Bixius Podcasts</h1>
+<p class="login-sub">Il tuo mondo di Podcasts</p>
+<div class="login-card">
+<h2>Bentornato</h2>
+<p>Accedi per sincronizzare canali, progressi e impostazioni.</p>
+<button type="button" id="btnGoogleLogin"><svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>Accedi con Google</span></button>
+<div id="loginErrore" role="alert"></div>
 </div></div></div>
 <script>
-auth.onAuthStateChanged(async user => {
-  const ov=document.getElementById('loginOverlay');
-  if(!user){ ov.style.display='flex'; return; }
-  ov.style.display='none';
-  const mine=db.ref('users/'+user.uid+'/bixiusPodcasts');
-  const snap=await mine.once('value');
-  if(!snap.exists()){
-    const old=await db.ref('bixiusPodcasts').once('value');
-    if(old.exists() && !localStorage.getItem('bixius_migrato_'+user.uid)){
-      // Solo il primo accesso di Fabrizio migra i dati attuali; gli altri partono vuoti se la migrazione è già avvenuta su questo dispositivo.
-      await mine.set(old.val());
-    }
-    localStorage.setItem('bixius_migrato_'+user.uid,'1');
+const overlayLogin = document.getElementById('loginOverlay');
+const erroreLogin = document.getElementById('loginErrore');
+document.documentElement.classList.add('in-login');
+
+const conTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
+const lista = v => v ? Object.values(v).filter(x => x !== null && x !== undefined) : [];
+
+// Unisce la cartella comune con quella personale. In caso di conflitto vince la personale.
+function unisci(comune, mio, inSospeso) {
+  const out = { ...comune, ...mio };
+  for (const k of ['history', 'durations', 'avatars', 'config']) out[k] = { ...(comune[k] || {}), ...(mio[k] || {}) };
+  Object.assign(out.history, inSospeso);
+  const canali = new Map();
+  [...lista(comune.channels), ...lista(mio.channels)].forEach(c => { if (c && c.id) canali.set(c.id, c); });
+  out.channels = [...canali.values()];
+  out.channelsOrder = [...new Set([...lista(mio.channelsOrder), ...lista(comune.channelsOrder), ...canali.keys()])];
+  out.completed = [...new Set([...lista(comune.completed), ...lista(mio.completed)])];
+  out._migrato = true;
+  return out;
+}
+
+// Solo l'UID scritto a mano nel database (migrazioneBixius/ownerUid) può migrare, una sola volta.
+async function migraSeProprietario(uid, mine) {
+  const owner = (await db.ref('migrazioneBixius/ownerUid').once('value')).val();
+  if (owner !== uid) return;
+  if ((await mine.child('_migrato').once('value')).val()) return;
+  const comune = (await db.ref('bixiusPodcasts').once('value')).val();
+  if (!comune) return;
+  let inSospeso = {};
+  try { inSospeso = JSON.parse(window.localStorage.getItem(CHIAVE_PENDING)) || {}; } catch (e) {}
+  const esito = await mine.transaction(mio => (mio && mio._migrato) ? undefined : unisci(comune, mio || {}, inSospeso));
+  if (esito.committed) {
+    // rimuove le vecchie copie locali senza utente
+    ['bixius_user_channels','bixius_video_timestamps','bixius_video_durations','bixius_video_completati',
+     'bixius_last_video_data','bixius_last_channel','bixius_channel_content_cache', CHIAVE_PENDING]
+      .forEach(k => window.localStorage.removeItem(k));
   }
-  rootRef=mine;
-  if(!sessionStorage.getItem('bixius_auth_reload')){sessionStorage.setItem('bixius_auth_reload','1');location.reload();}
+}
+
+auth.onAuthStateChanged(async user => {
+  // Logout o cambio account: si riparte da zero, senza residui in memoria
+  if (uidAttivo) {
+    if (!user || user.uid !== uidAttivo) { rootRef = null; location.reload(); }
+    return;
+  }
+  if (!user) { overlayLogin.style.display = 'flex'; return; }
+  uidAttivo = user.uid;
+  const mine = db.ref(`users/${user.uid}/bixiusPodcasts`);
+  document.body.classList.add('syncing');
+  overlayLogin.style.display = 'none';
+  document.documentElement.classList.remove('in-login');
+  try {
+    await conTimeout(migraSeProprietario(user.uid, mine), 8000);
+  } catch (e) {
+    console.warn('Migrazione non completata, verrà ritentata al prossimo avvio', e);
+  }
+  rootRef = mine;
+  try { channelContentCache = JSON.parse(LS.getItem('bixius_channel_content_cache')) || {}; }
+  catch (e) { channelContentCache = {}; }
+  disegnaLocale();
+  caricaDati();
 });
-document.addEventListener('click',e=>{if(e.target.id==='btnGoogleLogin')auth.signInWithRedirect(new firebase.auth.GoogleAuthProvider());});
+
+auth.getRedirectResult().catch(e => { erroreLogin.textContent = 'Accesso non riuscito (' + e.code + ')'; });
+document.getElementById('btnGoogleLogin').addEventListener('click', () => {
+  erroreLogin.textContent = '';
+  auth.signInWithRedirect(new firebase.auth.GoogleAuthProvider())
+    .catch(e => { erroreLogin.textContent = 'Accesso non riuscito (' + e.code + ')'; });
+});
 </script>
 </body>
 </html>
