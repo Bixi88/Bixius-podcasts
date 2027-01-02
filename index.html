@@ -3573,11 +3573,30 @@ auth.onAuthStateChanged(async user => {
   caricaDati();
 });
 
-auth.getRedirectResult().catch(e => { erroreLogin.textContent = 'Accesso non riuscito (' + e.code + ')'; });
-document.getElementById('btnGoogleLogin').addEventListener('click', () => {
+// Popup e non redirect: su GitHub Pages il redirect perde l'accesso nei browser che isolano l'archiviazione.
+auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)
+  .catch(e => console.warn('Persistenza non impostata', e));
+
+const MESSAGGI_LOGIN = {
+  'auth/popup-blocked': 'Il browser ha bloccato la finestra di Google. Consenti i popup e riprova.',
+  'auth/popup-closed-by-user': 'La finestra si è chiusa prima di completare l\u2019accesso. Riprova, anche da Chrome.',
+  'auth/network-request-failed': 'Connessione assente o bloccata. Controlla la rete e riprova.',
+  'auth/unauthorized-domain': 'Dominio non autorizzato in Firebase Authentication.',
+  'auth/web-storage-unsupported': 'Il browser blocca il salvataggio dei dati. Abilita i cookie e non usare la modalità anonima.'
+};
+const btnLogin = document.getElementById('btnGoogleLogin');
+btnLogin.addEventListener('click', () => {
   erroreLogin.textContent = '';
-  auth.signInWithRedirect(new firebase.auth.GoogleAuthProvider())
-    .catch(e => { erroreLogin.textContent = 'Accesso non riuscito (' + e.code + ')'; });
+  btnLogin.disabled = true;
+  const provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  // Chiamata diretta nel tocco, senza await prima: altrimenti il popup viene bloccato
+  auth.signInWithPopup(provider)
+    .catch(e => {
+      console.warn('Accesso fallito', e);
+      erroreLogin.textContent = (MESSAGGI_LOGIN[e.code] || 'Accesso non riuscito.') + ' (' + e.code + ')';
+    })
+    .finally(() => { btnLogin.disabled = false; });
 });
 </script>
 </body>
