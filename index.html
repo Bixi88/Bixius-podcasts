@@ -1062,6 +1062,8 @@
         let loadedItems = [];
         let currentVisibleCount = 10;
         let currentSelectedChannelType = 'youtube_channel';
+        const CHIAVE_PENDING = 'bixius_posizioni_da_inviare';
+        let twitchRipresa = 0;
         
         let ytPlayer = null;
         let ytPlayerReady = false; // true quando il player YouTube corrente è pronto a ricevere comandi
@@ -1203,7 +1205,7 @@
         }
 
         // Caricamento asincrono centralizzato all'avvio
-        rootRef.once('value').then((snapshot) => {
+        Promise.race([rootRef.once('value'), new Promise((_, no) => setTimeout(() => no(new Error('Firebase non risponde')), 6000))]).then((snapshot) => {
             const serverData = snapshot.val() || {};
             
             // Ripristino strutture dati principali
@@ -1219,6 +1221,7 @@
             const avatars = serverData.avatars || {};
             channels.forEach(c => { if (avatars[c.id]) c.serverAvatarUrl = avatars[c.id]; });
             timestampsCache = serverData.history || {};
+            for (const [id, tt] of Object.entries(leggiPending())) { timestampsCache[id] = tt; scriviPosizione(id, tt); }
             videoDurationsCache = serverData.durations || {};
             completedVideos = serverData.completed ? Object.values(serverData.completed) : [];
             lastWatchedData = serverData.lastWatched || null;
@@ -2834,6 +2837,7 @@
 
         function launchVideo(videoId, title, savedStartSeconds = 0, autoplay = 1) {
             if(!apiReady) return;
+            if (videoId !== currentPlayingVideoId) { stopTimeTracker(); saveCurrentTimestamp(false); saveTwitchTimestamp(false); svuotaRam(currentPlayingVideoId); }
             currentPlayingVideoId = videoId;
             
             const watchData = { videoId: videoId, title: title, platform: currentSelectedChannelType, channelId: lastActiveChannelId };
@@ -2906,6 +2910,7 @@
         }
 
         function launchTwitchVideo(videoId, title, savedStartSeconds = 0, autoplay = 1) {
+            if (`tw-${videoId}` !== currentPlayingVideoId) { stopTimeTracker(); saveCurrentTimestamp(false); saveTwitchTimestamp(false); stopTwitchTimeTracker(); svuotaRam(currentPlayingVideoId); }
             currentPlayingVideoId = `tw-${videoId}`;
             currentSelectedChannelType = 'twitch';
 
@@ -2979,7 +2984,7 @@
 
         function startTwitchTimeTracker() {
             stopTwitchTimeTracker();
-            twitchTimeTrackerInterval = setInterval(saveTwitchTimestamp, 2000);
+            let tick=0; twitchTimeTrackerInterval = setInterval(() => { tick++; saveTwitchTimestamp(tick % 5 === 0); }, 2000);
         }
 
         function stopTwitchTimeTracker() {
@@ -2989,7 +2994,7 @@
             }
         }
 
-        function saveTwitchTimestamp() {
+        function saveTwitchTimestamp(writeDisk) {
             if (!twitchPlayer || !currentPlayingVideoId || !currentPlayingVideoId.startsWith('tw-')) return;
             let currentTime, duration;
             try {
@@ -3004,9 +3009,7 @@
 
             if (currentTime > 2) {
                 timestampsCache[currentPlayingVideoId] = currentTime;
-                localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
-                rootRef.child(`history/${currentPlayingVideoId}`).set(currentTime);
-                updateSyncTimeLabel();
+                if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
                 updateLiveProgressBarUI(currentPlayingVideoId, currentTime, duration);
             }
         }
@@ -3058,16 +3061,21 @@
             }
         }
 
-        function startTimeTracker() {
+        function leggiPending(){try{return JSON.parse(localStorage.getItem(CHIAVE_PENDING))||{}}catch(e){return{}}}
+function salvaPending(p){try{localStorage.setItem(CHIAVE_PENDING,JSON.stringify(p))}catch(e){}}
+function togliPending(id){const p=leggiPending();delete p[id];salvaPending(p)}
+function scriviPosizione(id,tt){try{localStorage.setItem('bixius_video_timestamps',JSON.stringify(timestampsCache))}catch(e){} const p=leggiPending();p[id]=tt;salvaPending(p);rootRef.child(`history/${id}`).set(tt).then(()=>{if(leggiPending()[id]===tt)togliPending(id);updateSyncTimeLabel();}).catch(e=>console.warn('Invio posizione fallito',e));}
+function svuotaRam(id){const tt=id&&timestampsCache[id];if(tt>2)scriviPosizione(id,tt);}
+function startTimeTracker() {
             stopTimeTracker();
-            timeTrackerInterval = setInterval(() => { saveCurrentTimestamp(); }, 2000);
+            let tick=0; timeTrackerInterval = setInterval(() => { tick++; saveCurrentTimestamp(tick % 5 === 0); }, 2000);
         }
 
         function stopTimeTracker() {
             if (timeTrackerInterval) { clearInterval(timeTrackerInterval); timeTrackerInterval = null; }
         }
 
-        function saveCurrentTimestamp() {
+        function saveCurrentTimestamp(writeDisk) {
             if (pendingResume && pendingResume.id === currentPlayingVideoId) return;
             if (ytPlayer && typeof ytPlayer.getCurrentTime === 'function' && currentPlayingVideoId) {
                 try {
@@ -3081,8 +3089,7 @@
 
                     if (currentTime > 2) {
                         timestampsCache[currentPlayingVideoId] = currentTime;
-                        localStorage.setItem('bixius_video_timestamps', JSON.stringify(timestampsCache));
-                        rootRef.child(`history/${currentPlayingVideoId}`).set(currentTime);
+if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
                         updateSyncTimeLabel();
                         updateLiveProgressBarUI(currentPlayingVideoId, currentTime, duration);
                     }
