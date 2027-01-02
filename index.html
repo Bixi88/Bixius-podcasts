@@ -25,6 +25,7 @@
 
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 
     <style>
         :root {
@@ -1038,7 +1039,8 @@
         // Inizializzazione Firebase Compat
         firebase.initializeApp(firebaseConfig);
         const db = firebase.database();
-        const rootRef = db.ref('bixiusPodcasts');
+        let rootRef = db.ref('bixiusPodcasts');
+        const auth = firebase.auth();
 
         // ---------------------------------------------------------------
         // STATO GLOBALE APPLICAZIONE
@@ -3463,5 +3465,26 @@ if (writeDisk !== false) scriviPosizione(currentPlayingVideoId, currentTime);
             }
         } catch (e) { console.warn('Disegno locale fallito', e); }
     </script>
+<div id="loginOverlay" style="position:fixed;inset:0;background:#0f0f0f;color:#fff;display:none;align-items:center;justify-content:center;z-index:9999;flex-direction:column;gap:16px;padding:24px;text-align:center"><h1>Bixius Podcasts</h1><p>Accedi una volta per ritrovare i tuoi canali, minuti e settaggi.</p><button id="btnGoogleLogin" style="padding:14px 22px;border-radius:999px;border:0;font-weight:700">Accedi con Google</button></div>
+<script>
+auth.onAuthStateChanged(async user => {
+  const ov=document.getElementById('loginOverlay');
+  if(!user){ ov.style.display='flex'; return; }
+  ov.style.display='none';
+  const mine=db.ref('users/'+user.uid+'/bixiusPodcasts');
+  const snap=await mine.once('value');
+  if(!snap.exists()){
+    const old=await db.ref('bixiusPodcasts').once('value');
+    if(old.exists() && !localStorage.getItem('bixius_migrato_'+user.uid)){
+      // Solo il primo accesso di Fabrizio migra i dati attuali; gli altri partono vuoti se la migrazione è già avvenuta su questo dispositivo.
+      await mine.set(old.val());
+    }
+    localStorage.setItem('bixius_migrato_'+user.uid,'1');
+  }
+  rootRef=mine;
+  if(!sessionStorage.getItem('bixius_auth_reload')){sessionStorage.setItem('bixius_auth_reload','1');location.reload();}
+});
+document.addEventListener('click',e=>{if(e.target.id==='btnGoogleLogin')auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());});
+</script>
 </body>
 </html>
