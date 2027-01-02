@@ -3573,31 +3573,59 @@ auth.onAuthStateChanged(async user => {
   caricaDati();
 });
 
-// Popup e non redirect: su GitHub Pages il redirect perde l'accesso nei browser che isolano l'archiviazione.
 auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)
   .catch(e => console.warn('Persistenza non impostata', e));
 
-const MESSAGGI_LOGIN = {
-  'auth/popup-blocked': 'Il browser ha bloccato la finestra di Google. Consenti i popup e riprova.',
-  'auth/popup-closed-by-user': 'La finestra si è chiusa prima di completare l\u2019accesso. Riprova, anche da Chrome.',
-  'auth/network-request-failed': 'Connessione assente o bloccata. Controlla la rete e riprova.',
-  'auth/unauthorized-domain': 'Dominio non autorizzato in Firebase Authentication.',
-  'auth/web-storage-unsupported': 'Il browser blocca il salvataggio dei dati. Abilita i cookie e non usare la modalità anonima.'
-};
+// Accesso senza popup: si va sulla pagina di Google e si torna nell'app con il token nell'indirizzo.
+const GOOGLE_CLIENT_ID = '720086673213-at6a60iskc04qe2bpf70c6t13r2njv3u.apps.googleusercontent.com';
+const REDIRECT_URI = 'https://bixi88.github.io/Bixius-podcasts/'; // identico a quello in Google Cloud
+const CHIAVE_OAUTH = 'bixius_oauth';
 const btnLogin = document.getElementById('btnGoogleLogin');
+
+const casuale = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
+const leggiToken = t => JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+
 btnLogin.addEventListener('click', () => {
   erroreLogin.textContent = '';
-  btnLogin.disabled = true;
-  const provider = new firebase.auth.GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  // Chiamata diretta nel tocco, senza await prima: altrimenti il popup viene bloccato
-  auth.signInWithPopup(provider)
-    .catch(e => {
-      console.warn('Accesso fallito', e);
-      erroreLogin.textContent = (MESSAGGI_LOGIN[e.code] || 'Accesso non riuscito.') + ' (' + e.code + ')';
-    })
-    .finally(() => { btnLogin.disabled = false; });
+  const richiesta = { state: casuale(), nonce: casuale() };
+  try { window.localStorage.setItem(CHIAVE_OAUTH, JSON.stringify(richiesta)); }
+  catch (e) { erroreLogin.textContent = 'Il browser non permette di salvare i dati (modalità anonima?).'; return; }
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    response_type: 'id_token',
+    scope: 'openid email profile',
+    prompt: 'select_account',
+    state: richiesta.state,
+    nonce: richiesta.nonce
+  }));
 });
+
+async function completaAccesso() {
+  const dati = new URLSearchParams(location.hash.slice(1));
+  const token = dati.get('id_token'), errore = dati.get('error');
+  if (!token && !errore) return;
+  history.replaceState(null, '', location.pathname + location.search); // via il token dall'indirizzo
+  let richiesta = null;
+  try {
+    richiesta = JSON.parse(window.localStorage.getItem(CHIAVE_OAUTH));
+    window.localStorage.removeItem(CHIAVE_OAUTH);
+  } catch (e) {}
+  try {
+    if (errore) throw { code: errore };
+    if (!richiesta || dati.get('state') !== richiesta.state || leggiToken(token).nonce !== richiesta.nonce)
+      throw { code: 'richiesta-non-valida' };
+    btnLogin.disabled = true;
+    erroreLogin.textContent = 'Accesso in corso…';
+    await auth.signInWithCredential(firebase.auth.GoogleAuthProvider.credential(token));
+    erroreLogin.textContent = '';
+  } catch (e) {
+    erroreLogin.textContent = 'Accesso non riuscito, riprova. (' + (e.code || e.message) + ')';
+  } finally {
+    btnLogin.disabled = false;
+  }
+}
+completaAccesso();
 </script>
 </body>
 </html>
